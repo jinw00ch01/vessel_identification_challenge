@@ -15,6 +15,24 @@ one part of the test set:
     latin_exact  Latin rows whose name is exactly a catalog name and whose prediction carries that name
     hangul_tonexact / latin_tonexact  rows whose recorded tonnage equals the predicted vessel's tonnage
     tonexact_exact  hangul_tonexact for the Hangul rows and latin_exact for the rest, in one submission
+    rank2        every ranked row gets the ranker's second choice (rows with one candidate get the dummy):
+                 counts the misses whose target was runner-up, for Hangul and Latin in one submission
+    notonnage_fix  each row is also predicted with both tonnage fields blank; that prediction is kept where it
+                 differs from the full one, the dummy elsewhere: counts the misses that blanking the recorded
+                 tonnage would fix (high = the record's tonnage misleads the ranker), Hangul and Latin at once
+    hangul_tonexact_only  hangul_tonexact with every Latin row given the dummy: one count, no alias
+    hangul_nodouble  Hangul rows whose name has no doubled syllable (흥흥아영) keep their prediction, the others
+                 and every Latin row get the dummy: the base's Hangul count minus this one is the number of
+                 correct rows with a doubled syllable (train: about 1 in 200 names; generator doubling: most)
+    nameonly_tonfix  Hangul rows predicted from the name alone (hangul_nameonly) and Latin rows counted as in
+                 notonnage_fix, from one extra prediction: the Hangul count says whether the evaluation's
+                 Hangul names are as readable as train's (in-sample v10n 0.985 on clean names)
+    nameonly_fix  each row is also predicted from its name alone (tonnage, type and flag blank); that prediction
+                 is kept where it differs from the full one, the dummy elsewhere: counts the misses that ignoring
+                 every other field would fix, Hangul and Latin at once (high = the other fields mislead the model)
+    small_vessels  rows whose recorded tonnage (the larger field) is under 500 keep their prediction, the others
+                 get the dummy: train has no target that small (the catalog has 21%), so the Latin count is about
+                 how many such records there are, and the Hangul count how many of them the model gets right
 
 and one variant that is a model change rather than a probe:
 
@@ -109,6 +127,64 @@ ANCHORS = {
         "    keep = [(np.isfinite(cat_gt.get(p, np.nan)) and cat_gt[p] in g) if vlib.is_hangul(n) else (bool(q) and q in known_an and cat_an.get(p) == q)\n"
         "            for n, g, q, p in zip(test[\"vessel_name\"], gts, q_an, preds)]\n"
         f"    preds = [p if k else {DUMMY!r} for k, p in zip(keep, preds)]\n",
+    ),
+    "rank2": (
+        "        preds[k] = index.ids[cand[int(np.argmax(local))]] if len(cand) else index.ids[0]\n",
+        "        order = np.argsort(-local, kind=\"stable\")  # probe: runner-up (order[0] is the argmax)\n"
+        f"        preds[k] = index.ids[cand[int(order[1])]] if len(cand) > 1 else {DUMMY!r}\n",
+    ),
+    "notonnage_fix": (
+        "    preds = predict(test, catalog)\n",
+        "    preds = predict(test, catalog)\n"
+        "    # probe: the prediction without the recorded tonnage, where it differs from the full one\n"
+        "    blank = test.copy()\n"
+        "    blank[[\"gross_tonnage\", \"international_gross_tonnage\"]] = np.nan\n"
+        "    alt = predict(blank, catalog)\n"
+        f"    preds = [q if q != p else {DUMMY!r} for p, q in zip(preds, alt)]\n",
+    ),
+    "hangul_tonexact_only": (
+        "    preds = predict(test, catalog)\n",
+        "    preds = predict(test, catalog)\n"
+        "    # probe: only Hangul rows whose gross or international tonnage equals the predicted vessel's tonnage\n"
+        "    cat_gt = dict(zip(catalog[\"vessel_id\"].astype(str), [vlib.positive_float(v) for v in catalog[\"gross_tonnage\"]]))\n"
+        "    gts = [(vlib.positive_float(a), vlib.positive_float(b)) for a, b in zip(test[\"gross_tonnage\"], test[\"international_gross_tonnage\"])]\n"
+        f"    preds = [p if (vlib.is_hangul(n) and np.isfinite(cat_gt.get(p, np.nan)) and cat_gt[p] in g) else {DUMMY!r}\n"
+        "             for n, g, p in zip(test[\"vessel_name\"], gts, preds)]\n",
+    ),
+    "hangul_nodouble": (
+        "    preds = predict(test, catalog)\n",
+        "    preds = predict(test, catalog)\n"
+        "    import re  # probe: only Hangul rows without a doubled syllable\n"
+        "    names = [unicodedata.normalize(\"NFC\", v) if isinstance(v, str) else \"\" for v in test[\"vessel_name\"]]\n"
+        f"    preds = [p if (vlib.is_hangul(n) and not re.search(r\"([가-힣])\\1\", m)) else {DUMMY!r}\n"
+        "             for n, m, p in zip(test[\"vessel_name\"], names, preds)]\n",
+    ),
+    "nameonly_tonfix": (
+        "    preds = predict(test, catalog)\n",
+        "    preds = predict(test, catalog)\n"
+        "    # probe: Hangul rows keep only their name; Latin rows lose their tonnage and count where that changes the pick\n"
+        "    hangul = test[\"vessel_name\"].map(vlib.is_hangul).to_numpy(dtype=bool)\n"
+        "    blank = test.copy()\n"
+        "    blank.loc[hangul, [\"gross_tonnage\", \"international_gross_tonnage\", \"vessel_type\", \"flag_name\"]] = np.nan\n"
+        "    blank.loc[~hangul, [\"gross_tonnage\", \"international_gross_tonnage\"]] = np.nan\n"
+        "    alt = predict(blank, catalog)\n"
+        f"    preds = [q if h else (q if q != p else {DUMMY!r}) for h, p, q in zip(hangul, preds, alt)]\n",
+    ),
+    "nameonly_fix": (
+        "    preds = predict(test, catalog)\n",
+        "    preds = predict(test, catalog)\n"
+        "    # probe: the prediction from the name alone, where it differs from the full one\n"
+        "    blank = test.copy()\n"
+        "    blank[[\"gross_tonnage\", \"international_gross_tonnage\", \"vessel_type\", \"flag_name\"]] = np.nan\n"
+        "    alt = predict(blank, catalog)\n"
+        f"    preds = [q if q != p else {DUMMY!r} for p, q in zip(preds, alt)]\n",
+    ),
+    "small_vessels": (
+        "    preds = predict(test, catalog)\n",
+        "    preds = predict(test, catalog)\n"
+        "    # probe: only rows whose recorded tonnage is under 500 (no train target is that small)\n"
+        "    ton = [np.fmax(vlib.positive_float(a), vlib.positive_float(b)) for a, b in zip(test[\"gross_tonnage\"], test[\"international_gross_tonnage\"])]\n"
+        f"    preds = [p if (np.isfinite(t) and t < 500) else {DUMMY!r} for t, p in zip(ton, preds)]\n",
     ),
     "nolookup": (
         "    preds = [vlib.lookup_prediction(tables, row) for row in rows]\n",

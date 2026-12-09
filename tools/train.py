@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sys
 import time
+import unicodedata
 
 import lightgbm as lgb
 import numpy as np
@@ -67,6 +68,14 @@ BROAD_LATIN_FRAC = 0.0
 # for this share of Latin rows (Latin copies train only the Latin rankers)
 NOISY_HANGUL = 0
 NOISY_LATIN_FRAC = 0.0
+# copies written as Korean Hanja readings (금성 3호 for JIN XING 3, 행성환 for KOSEI MARU) of the rows whose vessel
+# has a pinyin name, or a Japanese one under the Japanese flag or with MARU; they train the Hangul rankers
+HANJA_COPIES = 0
+HANJA_STRESS_CAP = 400  # held-out rows the "hanja" stress mode scores per fold
+# share of Hangul rows copied with a useless name (garbage syllables), tonnage and fields kept: what to do when
+# the name says nothing
+GARBAGE_HANGUL = 0.0
+_HANJA = {}
 
 
 def load():
@@ -181,6 +190,11 @@ def perturb(df, rng, mode):
         col = "vessel_type" if mode == "badtype" else "flag_name"
         df[col] = df[col].to_numpy()[rng.permutation(len(df))]
         return df
+    if mode == "swapton":
+        # both tonnage fields taken from another record: tonnage that says nothing about the vessel
+        perm = rng.permutation(len(df))
+        df[["gross_tonnage", "international_gross_tonnage"]] = df[["gross_tonnage", "international_gross_tonnage"]].to_numpy()[perm]
+        return df
     if mode == "nameonly":
         # only the name kept: what the name alone is worth (tools/probe.py latin_nameonly does the same)
         df[["gross_tonnage", "international_gross_tonnage", "vessel_type", "flag_name"]] = None
@@ -226,7 +240,8 @@ _JUNG_SWAP = {1: 5, 5: 1, 4: 8, 8: 4, 6: 12, 12: 6}            # ㅐ/ㅔ, ㅓ/�
 _CHO_SWAP = {0: 15, 15: 0, 3: 16, 16: 3, 7: 17, 17: 7, 9: 10, 10: 9, 12: 14, 14: 12}  # ㄱ/ㅋ ㄷ/ㅌ ㅂ/ㅍ ㅅ/ㅆ ㅈ/ㅊ
 NAME_MODES = ("spell", "spell3", "dropsyl", "nospace", "dropword", "dropfirst", "droplast", "initial", "trunc",
               "randname", "garbage", "lspell2", "lspell4", "lgarbage",
-              "lgen2", "lgen3", "lgen4", "wordswap", "hsyl2", "hsyl3", "addtoken", "hspell2", "hspell3")
+              "lgen2", "lgen3", "lgen4", "wordswap", "hsyl2", "hsyl3", "addtoken", "hspell2", "hspell3",
+              "jgen1", "jgen2", "jgen3", "jgen4", "ime", "eng")
 
 
 def perturb_name(df, rng, mode):
@@ -307,6 +322,26 @@ def perturb_name(df, rng, mode):
                     name = name[:i] + name[i + 1] + name[i] + name[i + 2:]
                 elif len(name) > 3:
                     name = name[:i] + name[i + 1:]
+        elif mode in ("jgen1", "jgen2", "jgen3", "jgen4"):
+            # the generator's edits applied to the jamo of a Hangul name (a jamo doubled, two neighbours
+            # swapped or one left out), recomposed where it still composes: 그랜드 -> 그ᅳ랜드, 에이스 -> 에ᅵᄋ스
+            name = unicodedata.normalize("NFD", name)
+            for _ in range(int(mode[-1])):
+                i = int(rng.integers(max(len(name) - 1, 1)))
+                op = int(rng.integers(3))
+                if op == 0:
+                    name = name[:i] + name[i] + name[i:]
+                elif op == 1 and i + 1 < len(name):
+                    name = name[:i] + name[i + 1] + name[i] + name[i + 2:]
+                elif len(name) > 3:
+                    name = name[:i] + name[i + 1:]
+            name = unicodedata.normalize("NFC", name)
+        elif mode == "ime":
+            # a Latin name typed with the Korean keyboard layout left on: GLOVIS SUN -> 히ㅐ퍈 녀ㅜ
+            name = vlib.ime_typed(name)
+        elif mode == "eng":
+            # a Hangul name typed with the English layout left on: 글로비스 선 -> RMFFHQLTM TJS
+            name = vlib.ime_keys(name)
         elif mode == "wordswap":
             # word order reversed (COURAGE GLOVIS, 커리지 글로비스)
             words = name.split()
@@ -445,6 +480,49 @@ def noisy_copy(df, rng, name_mix, tonnage_mix=None):
     return out
 
 
+def hanja_copy(df, rng):
+    """One copy of each eligible row with the name written as Korean Hanja readings of its vessel's catalog name,
+    tonnage damaged like the Hangul noisy copies."""
+    if "reader" not in _HANJA:
+        cat = pd.read_csv(DATA / "vessel_catalog.csv", encoding="utf-8-sig")
+        _HANJA["reader"] = vlib.HanjaReader(cat["vessel_name"].tolist(), vlib.HANJA_READINGS)
+        _HANJA["pos"] = {v: i for i, v in enumerate(cat["vessel_id"].astype(str))}
+        _HANJA["nums"] = [vlib.numbers_of(vlib.strip_prefix(vlib.upper(v))) for v in cat["vessel_name"]]
+        _HANJA["flag"] = cat["flag_name"].fillna("").astype(str).tolist()
+        _HANJA["maru"] = ["MARU" in vlib.upper(v).split() for v in cat["vessel_name"]]
+    R = _HANJA["reader"]
+    names, keep = [], []
+    for k, vid in enumerate(df["target_vessel_id"].astype(str)):
+        i = _HANJA["pos"].get(vid)
+        if i is None:
+            continue
+        forms = [("py", s) for s in R.strs["py"][i]]
+        if _HANJA["flag"][i] == "Japan" or _HANJA["maru"][i]:
+            forms += [("ja", s) for s in R.strs["ja"][i]]
+        if not forms:
+            continue
+        kind, s = forms[int(rng.integers(len(forms)))]
+        words = R.sample(s, kind, rng)
+        if not words:
+            continue
+        name = (" " if rng.random() < 0.4 else "").join(words)
+        nums = _HANJA["nums"][i]
+        if nums:
+            n = nums[0]
+            name = [f"{name} {n}", f"{name}{n}", f"제{n} {name}", f"{name} {n}호", f"제{n}{name}호"][int(rng.integers(5))]
+        elif rng.random() < 0.3:
+            name += "호"
+        names.append(name)
+        keep.append(k)
+    out = df.iloc[keep].copy()
+    out["vessel_name"] = names
+    mix = TONNAGE_NOISY if TONNAGE_NOISY_HANGUL is None else TONNAGE_NOISY_HANGUL
+    w = np.array([w for _, w in mix])
+    tonnage = np.array([m for m, _ in mix], dtype=object)[rng.choice(len(mix), len(out), p=w / w.sum())]
+    return pd.concat([out[tonnage == tm] if tm == "keep" else perturb(out[tonnage == tm], rng, tm)
+                      for tm in dict.fromkeys(tonnage)]) if len(out) else out
+
+
 def augment(df, rng, copies, mode="aug", name_copies=0):
     """Extra training queries: copies of the Hangul rows with perturbed tonnage, copies with the name
     written differently (NAME_AUG; half of those with perturbed tonnage too when copies > 0), and
@@ -494,6 +572,11 @@ def augment(df, rng, copies, mode="aug", name_copies=0):
         lat = df[~df["vessel_name"].map(vlib.is_hangul)]
         lat = lat[rng.random(len(lat)) < NOISY_LATIN_FRAC]
         parts.append(noisy_copy(lat, rng, noisy_mix("latin")).assign(sample_id=lambda d: d["sample_id"] + "_n_lname"))
+    for c in range(HANJA_COPIES):
+        parts.append(hanja_copy(df, rng).assign(sample_id=lambda d, c=c: d["sample_id"] + f"_hanja{c}"))
+    if GARBAGE_HANGUL:
+        part = kor[rng.random(len(kor)) < GARBAGE_HANGUL]
+        parts.append(perturb_name(part, rng, "garbage").assign(sample_id=lambda d: d["sample_id"] + "_garbage"))
     if NOIGT_FRAC:
         part = kor[kor["international_gross_tonnage"].notna() & (rng.random(len(kor)) < NOIGT_FRAC)]
         parts.append(part.assign(international_gross_tonnage=np.nan, sample_id=lambda d: d["sample_id"] + "_noigt"))
@@ -517,6 +600,8 @@ def cv_once(args, train, catalog, index, rows, kor, kor_idx, cands, feats, split
     rng_lat = np.random.default_rng(2000 + split_seed)
     sel = lambda idx, seq: [seq[i] for i in idx]  # noqa: E731
     for fold, (tr_idx, va_idx) in enumerate(fold_splits(train, split_seed)):
+        if args.max_folds and fold >= args.max_folds:
+            break
         t0 = time.time()
         index.tables = vlib.fit_tables(train.iloc[tr_idx], catalog)
         k_cands, k_feats = vlib.build_matrix(index, [rows[i] for i in kor_idx])
@@ -587,7 +672,12 @@ def cv_once(args, train, catalog, index, rows, kor, kor_idx, cands, feats, split
         for mode in args.stress:
             if mode in ("twin", "nodict"):
                 continue
-            st = compose(train.iloc[va_kor], rng_kor, mode).to_dict("records")
+            if mode == "hanja":
+                # Hanja-read names of the held-out vessels, from their Hangul and Latin rows alike
+                st = hanja_copy(train.iloc[va_idx], rng_kor)
+                st = st.iloc[np.sort(rng_kor.permutation(len(st))[:HANJA_STRESS_CAP])].to_dict("records")
+            else:
+                st = compose(train.iloc[va_kor], rng_kor, mode).to_dict("records")
             s_c, s_f = vlib.build_matrix(index, st)
             s_scores = score(s_f, st)
             s_pred = argmax_ids(index, s_c, s_scores)
@@ -612,7 +702,8 @@ def cv_once(args, train, catalog, index, rows, kor, kor_idx, cands, feats, split
         if args.verbose:
             m = vlib.weighted_accuracy(train["vessel_name"].iloc[va_idx], train["target_vessel_id"].iloc[va_idx], pred)
             print(f"fold {fold}: {m} ({time.time() - t0:.0f}s)", flush=True)
-    m = vlib.weighted_accuracy(train["vessel_name"], train["target_vessel_id"], oof)
+    done = np.array([o is not None for o in oof])  # every row, or with --max-folds only the folds run
+    m = vlib.weighted_accuracy(train["vessel_name"][done], train["target_vessel_id"][done], oof[done])
     m.update({f"k_{mode}": float(np.mean(v)) for mode, v in stress.items()})
     m.update({f"e_{mode}": float(np.mean(v)) for mode, v in stress_lat.items()})
     m.update({f"{k}_recall": round(float(np.mean(v)), 4) for k, v in s_recall.items()})
@@ -621,11 +712,11 @@ def cv_once(args, train, catalog, index, rows, kor, kor_idx, cands, feats, split
         ok = np.array((stress if k.startswith("k_") else stress_lat)[k[2:]], dtype=bool)
         uns = np.array(uns, dtype=bool)
         m[f"{k}_print"] = (round(float((ok & uns).mean()), 3), round(float((ok & ~uns).mean()), 3), round(float((~ok).mean()), 3))
-    for nm, msk in (("k_clean", kor), ("e_clean", ~kor)):
+    for nm, msk in (("k_clean", kor & done), ("e_clean", ~kor & done)):
         ok = (oof == train["target_vessel_id"].to_numpy())[msk]
         uns = (np.nan_to_num(gap, nan=np.inf) < SURE_GAP)[msk]
         m[f"{nm}_print"] = (round(float((ok & uns).mean()), 3), round(float((ok & ~uns).mean()), 3), round(float((~ok).mean()), 3))
-    print(f"split {split_seed}: recall k={recall[kor].mean():.4f} e={recall[~kor].mean():.4f} CV {m}", flush=True)
+    print(f"split {split_seed}: recall k={recall[kor & done].mean():.4f} e={recall[~kor & done].mean():.4f} CV {m}", flush=True)
     WORK.mkdir(exist_ok=True)
     out = train.copy()
     out["pred"] = oof
@@ -702,6 +793,8 @@ def run_final(args):
     cands, feats = vlib.build_matrix(index, rows)
     aug = augment(train, np.random.default_rng(1000), args.aug, args.aug_mode, args.aug_name).to_dict("records")
     sets = model_sets(rows, cands, feats, aug, vlib.build_matrix(index, aug) if aug else ([], []), args.latin_models)
+    if args.hangul_only:
+        sets.pop("latin", None)
     for old in model_dir.glob("ranker*.txt"):
         old.unlink()
     views = []
@@ -718,6 +811,9 @@ def run_final(args):
         json.dump(tables, fh, ensure_ascii=False)
     with open(model_dir / "settings.json", "w", encoding="utf-8") as fh:
         json.dump(vlib.current_settings(), fh, indent=1)
+    if vlib.HANJA_READINGS:
+        with open(model_dir / "hanja.json", "w", encoding="utf-8") as fh:
+            json.dump(vlib.HANJA_READINGS, fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     print(f"saved {len(views)} ranker(s), tables and settings {vlib.current_settings()}")
 
 
@@ -740,6 +836,7 @@ if __name__ == "__main__":
                     help="the same for the non-Hangul validation rows")
     ap.add_argument("--latin-cap", type=int, default=0, help="Latin stress rows per fold (0 = all)")
     ap.add_argument("--tag", default="", help="prefix for the OOF file name")
+    ap.add_argument("--max-folds", type=int, default=0, help="stop after this many folds (0 = all five); quick A/B")
     ap.add_argument("--model-dir", default=str(MODEL_DIR), help="where --final writes the rankers, tables and settings")
     ap.add_argument("--dump-stress", action="store_true", help="also write work/stress_<tag><seed>.csv, one line per stressed row")
     ap.add_argument("--threads", type=int, default=PARAMS["num_threads"])
@@ -755,6 +852,8 @@ if __name__ == "__main__":
                     help="with --latin-words, also words a record word starts")
     ap.add_argument("--aug-latin-name", type=float, default=LATIN_NAME_FRAC,
                     help="share of multi-word Latin rows copied without their first word")
+    ap.add_argument("--hangul-only", action="store_true",
+                    help="--final with --latin-models: train only the Hangul rankers (Latin rankers taken from another model)")
     ap.add_argument("--latin-models", action=argparse.BooleanOptionalAction, default=LATIN_MODELS,
                     help="separate rankers for Latin rows, the only ones trained on the Latin name copies")
     ap.add_argument("--domestic", action=argparse.BooleanOptionalAction, default=vlib.DOMESTIC_GT,
@@ -770,6 +869,10 @@ if __name__ == "__main__":
     ap.add_argument("--noisy-hangul", type=int, default=NOISY_HANGUL, help="heavy-spelling/loose-tonnage copies per Hangul row")
     ap.add_argument("--noisy-latin", type=float, default=NOISY_LATIN_FRAC,
                     help="share of Latin rows with a heavy-spelling/loose-tonnage copy")
+    ap.add_argument("--hangul-jamo", type=float, default=0.0,
+                    help="weight of jamo-level generator edits (jgen2, jgen3) added to the Hangul spelling mixture")
+    ap.add_argument("--jamo-keys", action=argparse.BooleanOptionalAction, default=vlib.JAMO_KEYS,
+                    help="read loose jamo of a damaged Hangul record by sound instead of dropping them")
     ap.add_argument("--hangul-gen", type=float, default=0.0,
                     help="weight of the train noise generator's edits (lgen2-4: a character doubled, neighbours "
                          "swapped or one left out) added to the Hangul spelling mix of the noisy copies")
@@ -797,6 +900,12 @@ if __name__ == "__main__":
                     help="also match Hangul names with doubled characters collapsed (흥흥아영 -> 흥아영)")
     ap.add_argument("--hangul-swap", action=argparse.BooleanOptionalAction, default=vlib.HANGUL_SWAP,
                     help="also match Hangul names with two neighbouring syllables swapped (먼샤 -> 샤먼)")
+    ap.add_argument("--hanja-feat", action=argparse.BooleanOptionalAction, default=vlib.HANJA_FEAT,
+                    help="Hanja-reading candidates and features for Hangul names (needs --hanja-path)")
+    ap.add_argument("--hanja-copies", type=int, default=HANJA_COPIES, help="Hanja-reading copies per eligible row")
+    ap.add_argument("--hanja-path", default=str(WORK / "hanja.json"), help="readings from tools/build_hanja.py")
+    ap.add_argument("--garbage-hangul", type=float, default=GARBAGE_HANGUL,
+                    help="share of Hangul rows copied with a useless name, tonnage and fields kept")
     ap.add_argument("--aug-noigt", type=float, default=NOIGT_FRAC,
                     help="share of Hangul rows copied with the international tonnage blank")
     a = ap.parse_args()
@@ -817,6 +926,9 @@ if __name__ == "__main__":
     NOISY_HANGUL = a.noisy_hangul
     NOISY_LATIN_FRAC = a.noisy_latin
     NOISY_NAME = a.noisy_name
+    if a.hangul_jamo:
+        NOISY_MIXES["hangul"]["spell"] = NOISY_MIXES["hangul"]["spell"] + [(m, a.hangul_jamo / 2, False) for m in ("jgen2", "jgen3")]
+    vlib.JAMO_KEYS = a.jamo_keys
     if a.hangul_gen:
         NOISY_MIXES["hangul"]["spell"] = NOISY_MIXES["hangul"]["spell"] + [(m, a.hangul_gen / 3, False) for m in ("lgen2", "lgen3", "lgen4")]
     TONNAGE_NOISY = [(m, float(w)) for m, w in (part.split(":") for part in a.noisy_tonnage.split(","))]
@@ -833,6 +945,12 @@ if __name__ == "__main__":
     vlib.HANGUL_OUTER_N = a.hangul_outer_n
     vlib.HANGUL_DEDUP = a.hangul_dedup
     vlib.HANGUL_SWAP = a.hangul_swap
+    vlib.HANJA_FEAT = a.hanja_feat
+    HANJA_COPIES = a.hanja_copies
+    GARBAGE_HANGUL = a.garbage_hangul
+    if a.hanja_feat or a.hanja_copies or "hanja" in a.stress:
+        with open(a.hanja_path, encoding="utf-8") as fh:
+            vlib.HANJA_READINGS = json.load(fh)
     if a.cv:
         run_cv(a)
     if a.final:

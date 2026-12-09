@@ -36,6 +36,14 @@ def is_hangul(value) -> bool:
     return isinstance(value, str) and bool(HANGUL_RE.search(value))
 
 
+JAMO_RE = re.compile("[\u1100-\u11ff]")
+
+
+def hangul_text(value) -> bool:
+    """Hangul syllables, or with JAMO_KEYS also loose jamo, in a name or word: read it as Hangul."""
+    return isinstance(value, str) and bool(HANGUL_RE.search(value) or (JAMO_KEYS and JAMO_RE.search(value)))
+
+
 def upper(value) -> str:
     if not isinstance(value, str):
         return ""
@@ -256,32 +264,48 @@ LETTER_NAMES = sorted({
     "더블유": "W", "엑스": "X", "와이": "Y", "제트": "Z", "젯": "Z",
 }.items(), key=lambda kv: -len(kv[0]))
 KOREAN_NUMBER_WORDS = {"원": "1", "투": "2", "쓰리": "3", "포": "4", "파이브": "5"}
+# with NUM_WORDS; 원 and 포 are also plain words (원 오션, 포 리버), so they count only as the last word
+MORE_NUMBER_WORDS = {"식스": "6", "세븐": "7", "에이트": "8", "에잇": "8", "나인": "9", "텐": "10", "일레븐": "11",
+                     "트웰브": "12", "써틴": "13", "서틴": "13", "피프틴": "15", "트웬티": "20", "투": "2", "쓰리": "3",
+                     "스리": "3", "파이브": "5"}
 
 
 def _syllables(text: str):
+    """(initial, medial, final) indices per syllable; with JAMO_KEYS also one triple per loose jamo
+    (a damaged record such as 그ᅳ랜드 or 에ᅵᄋ스), its missing parts -1 (final 0)."""
     for ch in text:
         code = ord(ch) - 0xAC00
         if 0 <= code < 11172:
             cho, rest = divmod(code, 588)
             jung, jong = divmod(rest, 28)
             yield cho, jung, jong
+        elif JAMO_KEYS:
+            o = ord(ch)
+            if 0x1100 <= o <= 0x1112:
+                yield o - 0x1100, -1, 0
+            elif 0x1161 <= o <= 0x1175:
+                yield -1, o - 0x1161, 0
+            elif 0x11A8 <= o <= 0x11C2:
+                yield -1, -1, o - 0x11A7
 
 
 def hangul_key(text: str, eo: str = "O") -> str:
     """Coarse key; eo='A' reads ㅓ as an unstressed English vowel (얼라이언스 -> ALLIANCE)."""
-    return collapse("".join(CHO_CLS[c] + (eo if v == 4 else JUNG_CLS[v]) + JONG_CLS[j]
-                            for c, v, j in _syllables(text)))
+    return collapse("".join((CHO_CLS[c] if c >= 0 else "") + (eo if v == 4 else JUNG_CLS[v] if v >= 0 else "")
+                            + JONG_CLS[j] for c, v, j in _syllables(text)))
 
 
 def romanize(text: str) -> str:
-    return "".join(RR_CHO[c] + RR_JUNG[v] + RR_JONG[j] for c, v, j in _syllables(text))
+    return "".join((RR_CHO[c] if c >= 0 else "") + (RR_JUNG[v] if v >= 0 else "") + RR_JONG[j]
+                   for c, v, j in _syllables(text))
 
 
 def romanized_key(text: str) -> str:
     """Phonetic key of the romanized form; final ㅇ is a plain nasal, ㄱ is hard."""
     parts = []
     for c, v, j in _syllables(text):
-        parts.append(("K" if c == 0 else RR_CHO[c]) + RR_JUNG[v] + ("N" if j == 21 else RR_JONG[j]))
+        parts.append(("K" if c == 0 else RR_CHO[c] if c > 0 else "") + (RR_JUNG[v] if v >= 0 else "")
+                     + ("N" if j == 21 else RR_JONG[j]))
     return english_key("".join(parts))
 
 
@@ -334,6 +358,10 @@ def korean_tokens(name: str) -> tuple[list[str], tuple[str, ...]]:
             nums.append(tok)
         elif tok in KOREAN_NUMBER_WORDS and idx == len(toks) - 1 and idx > 0:
             nums.append(KOREAN_NUMBER_WORDS[tok])
+        elif NUM_WORDS and tok in MORE_NUMBER_WORDS and idx > 0:
+            nums.append(MORE_NUMBER_WORDS[tok])
+        elif NUM_WORDS and tok == "넘버" and len(toks) > 1:
+            continue
         elif tok in ROMAN and idx > 0:
             nums.append(ROMAN[tok])
         else:
@@ -343,7 +371,7 @@ def korean_tokens(name: str) -> tuple[list[str], tuple[str, ...]]:
 
 def token_readings(tok: str) -> list[str]:
     """Phonetic keys a single token may correspond to."""
-    if not HANGUL_RE.search(tok):
+    if not hangul_text(tok):
         return [english_key(tok)]
     out = [hangul_key(tok), romanized_key(tok)]
     acro = spell_acronym(tok)
@@ -374,10 +402,211 @@ def dictionary_part(tables: dict, tok: str, exclude: str | None) -> str | None:
 RUN_RE = re.compile(r"(.)\1+")
 
 
+def _loose(text: str) -> int:
+    return len(JAMO_RE.findall(unicodedata.normalize("NFC", text)))
+
+
+def repair_jamo(name: str, depth: int = 3, beam: int = 6, keep: int = 3) -> list[str]:
+    """Names a jamo-level typo may have come from: up to `depth` jamo left out or neighbours swapped back
+    (a doubled jamo's copy is the cheapest to drop) until every jamo composes again, fewest edits first."""
+    start = unicodedata.normalize("NFD", name)
+    if not _loose(start):
+        return []
+    frontier, seen, done = [(0.0, start)], {start}, []
+    for _ in range(depth):
+        nxt = []
+        for cost, s in frontier:
+            for i in range(len(s)):
+                if JAMO_RE.match(s[i]):
+                    twin = (i > 0 and s[i - 1] == s[i]) or (i + 1 < len(s) and s[i + 1] == s[i])
+                    nxt.append((cost + (0.5 if twin else 1.0), s[:i] + s[i + 1:]))
+                if i + 1 < len(s) and s[i] != s[i + 1] and (JAMO_RE.match(s[i]) or JAMO_RE.match(s[i + 1])):
+                    nxt.append((cost + 1.0, s[:i] + s[i + 1] + s[i] + s[i + 2:]))
+        scored = []
+        for cost, s in nxt:
+            if s not in seen:
+                seen.add(s)
+                scored.append((_loose(s), cost, s))
+        scored.sort(key=lambda x: (x[0], x[1]))
+        done += [(c, s) for n, c, s in scored if n == 0]
+        frontier = [(c, s) for n, c, s in scored if n > 0][:beam]
+        if len(done) >= keep or not frontier:
+            break
+    done.sort(key=lambda x: x[0])
+    out = []
+    for _, s in done:
+        t = unicodedata.normalize("NFC", s)
+        if t not in out and HANGUL_RE.search(t):
+            out.append(t)
+    return out[:keep]
+
+
+# Korean 2-set keyboard: the key under each jamo (shifted keys give the tense consonants and ㅒ ㅖ), compound
+# vowels and finals typed as two keys
+_CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_JUNG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+_JONG = ("", "ㄱ", "ㄲ", "ㄳ", "ㄴ", "ㄵ", "ㄶ", "ㄷ", "ㄹ", "ㄺ", "ㄻ", "ㄼ", "ㄽ", "ㄾ", "ㄿ", "ㅀ", "ㅁ", "ㅂ", "ㅄ",
+         "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ")
+_IME_KEY = dict(zip("ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔㅁㄴㅇㄹㅎㅗㅓㅏㅣㅋㅌㅊㅍㅠㅜㅡㅃㅉㄸㄲㅆㅒㅖ", "QWERTYUIOPASDFGHJKLZXCVBNMQWERTOP"))
+_IME_KEY.update({"ㅘ": "HK", "ㅙ": "HO", "ㅚ": "HL", "ㅝ": "NJ", "ㅞ": "NP", "ㅟ": "NL", "ㅢ": "ML", "ㄳ": "RT",
+                 "ㄵ": "SW", "ㄶ": "SG", "ㄺ": "FR", "ㄻ": "FA", "ㄼ": "FQ", "ㄽ": "FT", "ㄾ": "FX", "ㄿ": "FV", "ㅀ": "FG",
+                 "ㅄ": "QT", "": ""})
+# conjoining jamo (what NFKC makes of the compatibility letters) back to the compatibility letters
+_IME_CONJ = {**{chr(0x1100 + i): c for i, c in enumerate(_CHO)}, **{chr(0x1161 + i): c for i, c in enumerate(_JUNG)},
+             **{chr(0x11A7 + i): c for i, c in enumerate(_JONG) if i}}
+IME_RE = re.compile("[가-힣\u1100-\u11ff\u3131-\u318e]")
+LOOSE_RE = re.compile("[\u1100-\u11ff\u3131-\u318e]")
+
+
+def ime_keys(name: str) -> str:
+    """The keys that type `name` on the Korean 2-set keyboard (히ㅐ퍈 녀ㅜ -> GLOVIS SUN); other characters stay."""
+    out = []
+    for ch in name:
+        o = ord(ch)
+        if 0xAC00 <= o <= 0xD7A3:
+            s = o - 0xAC00
+            out.append(_IME_KEY[_CHO[s // 588]] + _IME_KEY[_JUNG[s % 588 // 28]] + _IME_KEY[_JONG[s % 28]])
+        else:
+            c = _IME_CONJ.get(ch, ch)
+            out.append(_IME_KEY.get(c, c))
+    return "".join(out)
+
+
+_IME_JAMO = {v: k for k, v in _IME_KEY.items() if len(v) == 1 and k not in "ㅃㅉㄸㄲㅆㅒㅖ"}
+_IME_PAIRS = {v: k for k, v in _IME_KEY.items() if len(v) == 2}  # "HK" -> ㅘ, "RT" -> ㄳ
+
+
+def _ime_pair(jamo: str, key: str, pool) -> str | None:
+    """The compound vowel or final that `jamo` followed by `key` makes (ㅗ + K -> ㅘ), if it is in `pool`."""
+    x = _IME_PAIRS.get(_IME_KEY[jamo] + key) if len(_IME_KEY[jamo]) == 1 else None
+    return x if x is not None and x in pool else None
+
+
+def ime_typed(text: str) -> str:
+    """What a 2-set Korean IME composes when `text` is typed with the Hangul layout on (GLOVIS SUN -> 히ㅐ퍈 녀ㅜ),
+    the inverse of ime_keys: the Hangul a record typed with the wrong layout meant (IME_ENCODE), and the ime stress mode."""
+    out, syl = [], []  # syl: the jamo of the syllable being composed, as [cho, jung, jong] (None = empty)
+
+    def flush():
+        if syl:
+            cho, jung, jong = syl
+            if cho and jung:
+                out.append(chr(0xAC00 + (_CHO.index(cho) * 21 + _JUNG.index(jung)) * 28 + _JONG.index(jong or "")))
+            else:
+                out.append((cho or "") + (jung or ""))
+            syl.clear()
+
+    for ch in text.upper():
+        j = _IME_JAMO.get(ch)
+        if j is None:
+            flush()
+            out.append(ch)
+        elif j in _JUNG:
+            if syl and syl[2]:  # the final consonant (or its second half) starts the next syllable
+                first, last = (_IME_KEY[syl[2]][0], _IME_KEY[syl[2]][1]) if len(_IME_KEY[syl[2]]) == 2 else (None, _IME_KEY[syl[2]])
+                syl[2] = _IME_JAMO[first] if first else None
+                flush()
+                syl.extend([_IME_JAMO[last], j, None])
+            elif syl and syl[0] and not syl[1]:
+                syl[1] = j
+            elif syl and syl[1] and _ime_pair(syl[1], ch, _JUNG):
+                syl[1] = _ime_pair(syl[1], ch, _JUNG)
+            else:
+                flush()
+                syl.extend([None, j, None])
+        else:
+            if syl and syl[0] and syl[1] and not syl[2] and j in _JONG:
+                syl[2] = j
+            elif syl and syl[2] and _ime_pair(syl[2], ch, _JONG):
+                syl[2] = _ime_pair(syl[2], ch, _JONG)
+            else:
+                flush()
+                syl.extend([j, None, None])
+    flush()
+    return "".join(out)
+
+
+def ime_accept(query_an: str, f: np.ndarray, loose: bool, score: float = -math.inf, margin: float = -math.inf) -> bool:
+    """Keep the keyboard reading of a record when its best match has a compatible tonnage and either it reads like
+    English (15% or more of its letters vowels; real Hangul names read as keys have almost none) and spells nearly
+    the same name: one edit per four letters, or per two and a half when some letters compose into no syllable
+    (loose jamo: 99% of such typed names have one, real Hangul names none), exact under five letters; or, with
+    IME_MARGIN, the Latin rankers are sure of it (`score`, their top score, above 0.5) and surer than the Hangul
+    rankers of the Hangul reading's pick (`margin`, top score minus top score, above 1, or 2 under four letters,
+    which match by chance more easily), which also takes typed names with typos or a word left out."""
+    ton = f[COL["min_alr"]]
+    if math.isfinite(ton) and ton > 0.3:
+        return False
+    if IME_MARGIN and score > 0.5 and margin > (1 if len(query_an) >= 4 else 2):
+        return True
+    letters = [c for c in query_an if "A" <= c <= "Z"]
+    if len(query_an) < 4 or not math.isfinite(f[COL["e_osa"]]) or sum(c in "AEIOU" for c in letters) < 0.15 * len(letters):
+        return False
+    allowed = 0 if len(query_an) < 5 else math.floor(len(query_an) * (0.4 if loose else 0.25))
+    return bool(f[COL["e_osa"]] <= allowed)
+
+
+def ime_encode_accept(latin_off: float, margin: float, f: np.ndarray) -> bool:
+    """Keep the Hangul reading of a Latin-letter record (its keys composed on the 2-set layout) when the Latin
+    reading's best match is more than a fifth of the name away (or there is none), the tonnage agrees and the Hangul
+    rankers are far surer of their pick than the Latin rankers of theirs (`margin`, top score minus top score): by 3
+    when the pick sounds alike (k_sim 0.7 or more), by 7 otherwise. Real Hangul names typed this way clear it by 7 or
+    more; damaged, cut or random Latin names that happen to compose into Hangul stay below 3."""
+    ton = f[COL["min_alr"]]
+    if latin_off <= 0.2 or (math.isfinite(ton) and ton > 0.3):
+        return False
+    return bool(margin > (3 if f[COL["k_sim"]] >= 0.7 else 7))
+
+
+BRACKET_RE = re.compile(r"[(\[{（［【]([^)\]}）］】]*)[)\]}）］】]?")
+MARKER_RE = re.compile(r"^(?:엠\s*브이|엠\s*티|엠/브이)\s+")
+
+
+def _bare(part: str) -> str:
+    part = MARKER_RE.sub("", part.strip())
+    part = re.sub(r"제\s*(\d+)\s*[호號]?", r" \1 ", part)
+    part = re.sub(r"(\d+)\s*[호號]", r" \1 ", part)
+    part = re.sub(r"\s*[호號]\s*$", "", part.strip())
+    return re.sub(r"\s+", " ", part).strip()
+
+
+def latin_reading(name) -> str | None:
+    """The Latin name inside a Hangul record when it is the whole name: GLOVIS SUN호, 제3 GLOVIS SUN, 엠브이 GLOVIS
+    SUN, GLOVIS SUN(글로비스 선), or 글로비스 선(GLOVIS SUN) when the two sound alike (a remark such as (LPG) or
+    (EX-SEA STAR) does not). None without a Latin part of three letters or more, or when Hangul words other than
+    those markers stand next to it (HMM 세부: the Hangul reading handles acronyms)."""
+    text = upper(name)
+    if not HANGUL_RE.search(text) or not re.search("[A-Z]", text):
+        return None
+    if not BRACKET_RE.search(text):
+        part = _bare(text)
+        return part if not HANGUL_RE.search(part) and len(re.findall("[A-Z]", part)) >= 3 else None
+    outer, inner = _bare(BRACKET_RE.sub(" ", text)), _bare(" ".join(BRACKET_RE.findall(text)))
+    for part, other, is_outer in ((outer, inner, True), (inner, outer, False)):
+        if HANGUL_RE.search(part) or len(re.findall("[A-Z]", part)) < 3:
+            continue
+        if is_outer:
+            return part
+        keys = korean_variants(other)["keys"]
+        latin = [english_key(part, alt) for alt in range(N_ALT)]
+        if keys and max(Levenshtein.normalized_similarity(a, b) for a in keys for b in latin) >= 0.5:
+            return part
+    return None
+
+
 def korean_variants(name: str, tables: dict | None = None, exclude: str | None = None):
     """Whole-name phonetic keys for a Hangul ship name plus token-level info; with HANGUL_DEDUP also the
-    keys of the name with doubled characters collapsed, and its numbers when they differ (alt_numbers)."""
+    keys of the name with doubled characters collapsed, and its numbers when they differ (alt_numbers);
+    with JAMO_REPAIR a record with loose jamo is read as its likeliest repaired spelling, keeping the keys of
+    the record itself and of the other repairs."""
     out = _korean_variants(name, tables, exclude)
+    if JAMO_REPAIR and JAMO_KEYS and JAMO_RE.search(name):
+        fixed = repair_jamo(name)
+        if fixed:
+            main = _korean_variants(fixed[0], tables, exclude)
+            extra = out["keys"] + [k for f in fixed[1:] for k in _korean_variants(f, tables, exclude)["keys"]]
+            main["keys"] = list(dict.fromkeys(main["keys"] + extra))
+            out = main
     out["alt_numbers"] = None
     if HANGUL_DEDUP:
         collapsed = RUN_RE.sub(r"\1", name)
@@ -406,7 +635,7 @@ def _korean_variants(name: str, tables: dict | None = None, exclude: str | None 
     # mixed: best of acronym reading for letter-name tokens, plain for the rest
     variants.append(collapse("".join(r[-1] if spell_acronym(w) else r[0] for w, r in zip(words, readings))))
     # schwa: ㅓ written for an unstressed English vowel
-    schwa = [hangul_key(w, eo="A") if HANGUL_RE.search(w) else r[0] for w, r in zip(words, readings)]
+    schwa = [hangul_key(w, eo="A") if hangul_text(w) else r[0] for w, r in zip(words, readings)]
     variants.append(collapse("".join(schwa)))
     for s, r in zip(schwa, readings):
         if s not in r:
@@ -415,7 +644,7 @@ def _korean_variants(name: str, tables: dict | None = None, exclude: str | None 
     if tables is not None:
         mapped = []
         for w, r in zip(words, readings):
-            eng = dictionary_part(tables, w, exclude) if HANGUL_RE.search(w) else None
+            eng = dictionary_part(tables, w, exclude) if hangul_text(w) else None
             dict_parts.append(eng)
             mapped.append(english_key(eng) if eng else r[0])
         if any(dict_parts):
@@ -529,6 +758,8 @@ FEATURES = [
     "k_dict_cov", "k_dict_hit", "k_dict_miss", "k_n_words", "k_rsim", "k_rsim_rank", "k_tok_first",
     "k_vsim", "k_vsim_rank", "k_acro_n", "k_acro_hit", "k_krsim", "k_krsim_rank",
     "e_idf_share", "e_idf_max", "e_last_tok",
+    # with HANJA_FEAT (appended last, so rankers trained before them read the leading columns only)
+    "h_read", "h_read_rank",
 ]
 COL = {f: i for i, f in enumerate(FEATURES)}
 
@@ -587,13 +818,41 @@ HANGUL_OUTER_N = 0
 HANGUL_DEDUP = False
 # ... and with each pair of neighbouring syllables swapped (먼샤 for 샤먼), first two keys of each
 HANGUL_SWAP = False
+# loose jamo in a record (a typo at the jamo level that no longer composes, 그ᅳ랜드): read each jamo with its
+# sound class instead of dropping it, so a doubled jamo collapses away and a swapped or lost one costs one edit
+JAMO_KEYS = False
+# ... and also read such a record as the spelling it most likely came from (repair_jamo): its words then
+# hit the learned dictionary, letter-name acronyms and numbers again
+JAMO_REPAIR = False
+# a Latin name typed with the Korean keyboard layout still on (GLOVIS SUN -> 히ㅐ퍈 녀ㅜ): script.py also reads such
+# a record as the keys that typed it and takes that reading's best match when it spells a catalog name
+IME_DECODE = False
+# ... also when the Latin rankers are surer of that reading than the Hangul rankers of theirs (see ime_accept)
+IME_MARGIN = False
+# the reverse of IME_DECODE: a Hangul name typed with the English layout on (RMFFHQLTM TJS -> 글로비스 선), read as
+# the Hangul it types when that composes cleanly and matches far better than the Latin reading
+IME_ENCODE = False
+# numbers written out in a Hangul name (그랜드 에이스 일레븐, 넘버 세븐 하나, 인터오션 투 = Interocean II): English number
+# words after the first word count as numbers, 넘버 as the No. before one
+NUM_WORDS = False
+# a Hangul record that carries the vessel's Latin name (GLOVIS SUN호, 엠브이 GLOVIS SUN, 글로비스 선(GLOVIS SUN)):
+# train has no such record, so script.py also reads the Latin name with the Latin rankers (see latin_reading)
+MIXED_LATIN = False
+# a Hangul name read back into Latin letters by a pretrained language model in model/lm (see lmread.py), for names
+# that translate the vessel's name (바다 공주 = SEA PRINCESS); the Latin rankers' pick for the best reading replaces
+# the Hangul pick when its score is higher by more than LM_MARGIN. LM_PROMPT names the prompt in lmread.PROMPTS
+LM_READ = False
+LM_MARGIN = 0.0
+LM_PROMPT = "meaning"
 
 
 # retrieval switches the rankers were trained with; train.py --final saves them to model/settings.json
 SETTINGS = ("WHOLE_NAME_SEARCH", "EXACT_TONNAGE", "LATIN_WORDS", "LATIN_PREFIX", "DOMESTIC_GT", "PAREN_STRIP",
             "LATIN_SORTED", "LATIN_RELCUT", "LATIN_WIDE", "LATIN_TON_WIN", "HANGUL_WIN", "HANGUL_LIMIT", "HANGUL_PRE_TON",
             "HANGUL_PARTIAL_EXTRA", "HANGUL_OUTER", "HANGUL_OUTER_N", "HANGUL_DEDUP",
-            "HANGUL_SWAP")
+            "HANGUL_SWAP", "JAMO_KEYS", "JAMO_REPAIR", "IME_DECODE", "IME_MARGIN", "IME_ENCODE", "NUM_WORDS",
+            "MIXED_LATIN", "LM_READ", "LM_MARGIN", "LM_PROMPT", "HANJA_READ", "HANJA_WIN", "HANJA_TOP", "HANJA_GAP",
+            "HANJA_FEAT", "HANJA_N")
 
 
 def current_settings() -> dict:
@@ -680,6 +939,8 @@ class CatalogIndex:
         self.postings = {t: np.array(v) for t, v in postings.items() if len(t) >= 3}
         self.tok_sorted = sorted(self.postings)
         self.short_postings = {t: np.array(v) for t, v in postings.items() if len(t) == 2}
+        self.hanja = (HanjaReader(cat["vessel_name"].tolist(), HANJA_READINGS)
+                      if (HANJA_FEAT or HANJA_READ) and HANJA_READINGS else None)
 
     def idf(self, token: str) -> float:
         return math.log((len(self.ids) + 1) / (self.tok_df.get(token, 0) + 1))
@@ -863,6 +1124,10 @@ class CatalogIndex:
 
     def korean_candidates(self, kv: dict, gt: float, igt: float, limit: int = 80):
         names = self.word_candidates(kv, gt, igt)
+        if HANJA_FEAT and self.hanja is not None:
+            hits = self.hanja.matches_kv(self, kv, gt, igt)[:HANJA_N]
+            if hits:
+                names = np.union1d(names, np.array([h[2] for h in hits], dtype=names.dtype))
         if WHOLE_NAME_SEARCH == "always" or not (math.isfinite(gt) or math.isfinite(igt)):
             names = np.union1d(names, self.name_candidates(kv, gt, igt))
         if math.isfinite(gt) or math.isfinite(igt):
@@ -911,7 +1176,7 @@ class CatalogIndex:
         name = upper(row.get("vessel_name"))
         gt = positive_float(row.get("gross_tonnage"))
         igt = positive_float(row.get("international_gross_tonnage"))
-        if is_hangul(name):
+        if hangul_text(name):
             exclude = row.get("target_vessel_id") if isinstance(row.get("target_vessel_id"), str) else None
             kv = korean_variants(name, self.tables, exclude)
             cand, pre = self.korean_candidates(kv, gt, igt, limit=HANGUL_LIMIT)
@@ -1039,11 +1304,23 @@ class CatalogIndex:
         F[:, COL["k_rsim_rank"]] = _rank_desc(rsim)
         F[:, COL["k_vsim"]] = vsim
         F[:, COL["k_vsim_rank"]] = _rank_desc(vsim)
-        rr = kr_key("".join(romanize(w) if HANGUL_RE.search(w) else w for w in kv["words"]))
+        rr = kr_key("".join(romanize(w) if hangul_text(w) else w for w in kv["words"]))
         krsim = process.cdist([rr], [self.krk[i] for i in cand], scorer=Levenshtein.normalized_similarity,
                               dtype=np.float32)[0]
         F[:, COL["k_krsim"]] = krsim
         F[:, COL["k_krsim_rank"]] = _rank_desc(krsim)
+        if HANJA_FEAT and self.hanja is not None:
+            q = self.hanja.query(kv)
+            h = np.full(m, np.nan, dtype=np.float32)
+            if len(q) >= 2:
+                for j, i in enumerate(cand):
+                    if self.hanja.parsed[i]:
+                        r = self.hanja.score(q, int(i))
+                        if r is not None:
+                            h[j] = r
+            F[:, COL["h_read"]] = h
+            if np.isfinite(h).any():
+                F[:, COL["h_read_rank"]] = np.where(np.isfinite(h), _rank_desc(np.nan_to_num(h, nan=-99.0)), np.nan)
         F[:, COL["k_acro_n"]] = len(kv["acros"])
         F[:, COL["k_acro_hit"]] = self.acronym_hits(kv["acros"], cand)
         F[:, COL["k_partial"]] = part
@@ -1138,3 +1415,194 @@ def weighted_accuracy(names, truth, pred) -> dict:
     hk = float(ok[kor].mean()) if kor.any() else float("nan")
     he = float(ok[~kor].mean()) if (~kor).any() else float("nan")
     return {"korean": hk, "non_korean": he, "score": 0.7 * hk + 0.3 * he}
+
+
+# ---------------------------------------------------------------------------
+# Hangul names written as Korean Hanja readings of Chinese or Japanese names
+# ---------------------------------------------------------------------------
+# with HANJA_READ, a Hangul record whose syllables are Korean readings of a Chinese (pinyin) or Japanese
+# catalog name, one per syllable in order (금성 3호 = JIN XING 3, 행성환 = KOSEI MARU), replaces the ranker's
+# pick when the ranker is unsure of it; model/hanja.json holds the readings per romanised syllable
+# (KANJIDIC2 character readings and the hanja package's table, no vessel data)
+HANJA_READ = False
+# tonnage window searched for those catalog names; the ranker's top score below which its pick gives way (on
+# train rows, sure picks of short names such as 우진 or 하나 also read as Hanja: 우진 = YU JIN); and how far
+# (|log ratio|) the reading's vessel may be from the recorded tonnage
+HANJA_WIN = 0.3
+HANJA_TOP = 0.0
+HANJA_GAP = 0.15
+# with HANJA_FEAT the rankers see the reading instead: such vessels join the Hangul candidates (at most HANJA_N)
+# and every Hangul candidate gets its reading score (h_read, missing when the syllables do not all match)
+HANJA_FEAT = False
+HANJA_N = 20
+# the readings (model/hanja.json), loaded by the caller before the catalog index is built
+HANJA_READINGS = None
+
+
+def canon_ja(s: str) -> str:
+    """One spelling for Japanese romaji (Hepburn or Kunrei, long vowels written or not)."""
+    s = s.upper()
+    for a, b in (("SYA", "SHA"), ("SYU", "SHU"), ("SYO", "SHO"), ("TYA", "CHA"), ("TYU", "CHU"), ("TYO", "CHO"),
+                 ("ZYA", "JA"), ("ZYU", "JU"), ("ZYO", "JO"), ("JYA", "JA"), ("JYU", "JU"), ("JYO", "JO"),
+                 ("DYA", "JA"), ("DYU", "JU"), ("DYO", "JO")):
+        s = s.replace(a, b)
+    s = re.sub(r"TU", "TSU", s)
+    s = re.sub(r"(?<![SC])HU", "FU", s)
+    s = re.sub(r"(?<![SC])SI", "SHI", s)
+    s = re.sub(r"(?<!S)TI", "CHI", s)
+    s = re.sub(r"[ZD]I", "JI", s)
+    s = re.sub(r"DU", "ZU", s)
+    s = re.sub(r"M(?=[BPM])", "N", s)
+    s = re.sub(r"OU|OO|OH(?![AIUEO])", "O", s)
+    return re.sub(r"UU", "U", s)
+
+
+class HanjaReader:
+    """Catalog names that split into pinyin or Japanese syllables, and full syllable-by-syllable matches of
+    Hangul records against them (mean log share of each Korean reading among its syllable's readings)."""
+
+    def __init__(self, names: list[str], readings: dict) -> None:
+        self.inv, self.maxlen = {}, {}
+        for kind in ("py", "ja"):
+            inv = {}
+            for syl, opts in readings[kind].items():
+                total = sum(opts.values())
+                inv[syl] = {k: math.log(w / total) for k, w in opts.items()}
+            self.inv[kind] = inv
+            self.maxlen[kind] = max(map(len, inv))
+        self.strs = {"py": [], "ja": []}
+        for name in names:
+            toks = self._letter_tokens(name)
+            py = "|".join(toks)
+            self.strs["py"].append((py,) if toks and self._parses(py, "py") else ())
+            # Japanese 丸 (MARU) may be read 환 or replaced by the Korean 호, which records drop like any 호
+            forms = ["|".join(canon_ja(t) for t in toks)]
+            if "MARU" in toks and len(toks) > 1:
+                forms.append("|".join(canon_ja(t) for t in toks if t != "MARU"))
+            self.strs["ja"].append(tuple(f for f in forms if toks and self._parses(f, "ja")))
+        self.parsed = np.array([bool(a or b) for a, b in zip(self.strs["py"], self.strs["ja"])])
+
+    @staticmethod
+    def _letter_tokens(name) -> list[str]:
+        toks = re.sub(r"[^A-Z0-9 ]+", " ", upper(name)).split()
+        out = []
+        for k, t in enumerate(toks):
+            if not t.isalpha():
+                continue
+            nxt_num = k + 1 < len(toks) and toks[k + 1][:1].isdigit()
+            near_num = nxt_num or (k > 0 and toks[k - 1][:1].isdigit())
+            if (t == "NO" and nxt_num) or (t in ("HAO", "GO") and near_num):  # No. / 号 / 号: the 호 records drop
+                continue
+            out.append(t)
+        return out
+
+    def _parses(self, s: str, kind: str) -> bool:
+        inv, top = self.inv[kind], self.maxlen[kind]
+        ok = [False] * (len(s) + 1)
+        ok[0] = True
+        for j in range(len(s)):
+            if not ok[j]:
+                continue
+            if s[j] == "|":
+                ok[j + 1] = True
+                continue
+            for l in range(1, min(top, len(s) - j) + 1):
+                if s[j:j + l] in inv:
+                    ok[j + l] = True
+        return ok[len(s)]
+
+    def _dp(self, q: str, s: str, kind: str) -> float | None:
+        inv, top = self.inv[kind], self.maxlen[kind]
+        n, m = len(q), len(s)
+        seen, stack, best = {(0, 0): 0.0}, [(0, 0)], None
+        while stack:
+            i, j = stack.pop()
+            v = seen[(i, j)]
+            if i == n and j == m:
+                best = v if best is None or v > best else best
+                continue
+            if j < m and s[j] == "|":
+                if seen.get((i, j + 1), -math.inf) < v:
+                    seen[(i, j + 1)] = v
+                    stack.append((i, j + 1))
+                continue
+            if i == n or j == m:
+                continue
+            for l in range(1, min(top, m - j) + 1):
+                syl = s[j:j + l]
+                if "|" in syl:
+                    break
+                opts = inv.get(syl)
+                w = opts.get(q[i]) if opts else None
+                if w is not None and seen.get((i + 1, j + l), -math.inf) < v + w:
+                    seen[(i + 1, j + l)] = v + w
+                    stack.append((i + 1, j + l))
+        return None if best is None else best / n
+
+    def sample(self, s: str, kind: str, rng) -> list[str] | None:
+        """Korean readings for a catalog string: a random split into syllables, a reading per syllable drawn by
+        its weight; words stay apart (None when the string does not split)."""
+        inv, top = self.inv[kind], self.maxlen[kind]
+        n = len(s)
+        ends = [False] * (n + 1)  # a split from here reaches the end
+        ends[n] = True
+        for j in range(n - 1, -1, -1):
+            ends[j] = (s[j] == "|" and ends[j + 1]) or any(
+                ends[j + l] and "|" not in s[j:j + l] and s[j:j + l] in inv for l in range(1, min(top, n - j) + 1))
+        if not ends[0]:
+            return None
+        words, cur, j = [], "", 0
+        while j < n:
+            if s[j] == "|":
+                words.append(cur)
+                cur, j = "", j + 1
+                continue
+            steps = [l for l in range(1, min(top, n - j) + 1) if "|" not in s[j:j + l] and s[j:j + l] in inv and ends[j + l]]
+            l = steps[int(rng.integers(len(steps)))]
+            opts = inv[s[j:j + l]]
+            ks = list(opts)
+            w = np.exp(np.array([opts[k] for k in ks]))
+            cur += ks[int(rng.choice(len(ks), p=w / w.sum()))]
+            j += l
+        words.append(cur)
+        return [w for w in words if w]
+
+    def score(self, q: str, i: int) -> float | None:
+        out = None
+        for kind in ("py", "ja"):
+            for s in self.strs[kind][i]:
+                r = self._dp(q, s, kind)
+                if r is not None and (out is None or r > out):
+                    out = r
+        return out
+
+    @staticmethod
+    def query(kv: dict) -> str:
+        """The record's Hangul syllables, numbers, 제 and a final 호 left out."""
+        return "".join(ch for w in kv["words"] for ch in w if HANGUL_RE.match(ch))
+
+    def matches_kv(self, index: "CatalogIndex", kv: dict, gt: float, igt: float) -> list[tuple[float, float, int]]:
+        return self._matches(index, self.query(kv), kv["numbers"], gt, igt)
+
+    def matches(self, index: "CatalogIndex", row: dict) -> list[tuple[float, float, int]]:
+        """(score, -tonnage gap, catalog position) of every full match, best first."""
+        words, nums = korean_tokens(upper(row.get("vessel_name")))
+        q = "".join(ch for w in words for ch in w if HANGUL_RE.match(ch))
+        gt = positive_float(row.get("gross_tonnage"))
+        igt = positive_float(row.get("international_gross_tonnage"))
+        return self._matches(index, q, nums, gt, igt)
+
+    def _matches(self, index, q, nums, gt, igt):
+        if len(q) < 2 or not (math.isfinite(gt) or math.isfinite(igt)):
+            return []
+        pool = index._gt_window([gt, igt], HANJA_WIN)
+        out = []
+        for i in pool[self.parsed[pool]]:
+            if index.nums[i] != nums:
+                continue
+            r = self.score(q, i)
+            if r is not None:
+                gap = np.nan_to_num(index._min_alr(np.array([i]), gt, igt), nan=9.0)[0]
+                out.append((r, -float(gap), int(i)))
+        out.sort(reverse=True)
+        return out

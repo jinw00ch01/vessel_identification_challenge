@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,8 @@ def smoke(zip_path: Path, n_rows: int = 3000) -> None:
     # malformed rows must not stop the run: blank or number-only names, blank or bad numbers
     odd = sample.head(12).assign(call_sign="CS_UNSEEN").copy()
     odd["vessel_name"] = [None, "", "123", "호", "제1호", "2호", "M/V", "오슬로(OSLO)", "HMM 오슬로", "ㄱ", "가스오너", "DILAM"]
+    # text in a number column (pandas 3 refuses it in a float column)
+    odd[["gross_tonnage", "international_gross_tonnage"]] = odd[["gross_tonnage", "international_gross_tonnage"]].astype(object)
     odd.loc[odd.index[8:], ["gross_tonnage", "international_gross_tonnage"]] = [[None, None], [0, -5], ["abc", None], [None, 1e9]]
     odd.loc[odd.index[::3], ["flag_name", "vessel_type", "arrival_year"]] = None
     run_box(zip_path, odd, "odd", score=False)
@@ -89,6 +92,41 @@ def smoke(zip_path: Path, n_rows: int = 3000) -> None:
     kor = sample[sample["vessel_name"].map(vlib_is_hangul)].head(200).assign(call_sign="CS_UNSEEN")
     kor["vessel_name"] = kor["vessel_name"].map(lambda v: unicodedata.normalize("NFD", v))
     run_box(zip_path, kor, "nfd")
+    # jamo-level typos that no longer compose (그ᅳ랜드): the run must not stop, and with JAMO_KEYS the score stays high
+    rng = random.Random(3)
+    jam = sample[sample["vessel_name"].map(vlib_is_hangul)].head(200).assign(call_sign="CS_UNSEEN")
+    jam["vessel_name"] = [jamo_typos(v, rng, 2) for v in jam["vessel_name"]]
+    run_box(zip_path, jam, "jamo")
+    # Latin names typed with the Korean layout on (GLOVIS SUN -> 히ㅐ퍈 녀ㅜ): the run must not stop, and with
+    # IME_DECODE the score stays high
+    sys.path.insert(0, str(SUBMIT / "model"))
+    import vlib
+    ime = sample[~sample["vessel_name"].map(vlib_is_hangul)].head(200).assign(call_sign="CS_UNSEEN")
+    ime["vessel_name"] = ime["vessel_name"].map(vlib.ime_typed)
+    run_box(zip_path, ime, "ime")
+    # and Hangul names typed with the English layout on (글로비스 선 -> RMFFHQLTM TJS): with IME_ENCODE the score
+    # stays high (these rows score with the Latin weight)
+    eng = sample[sample["vessel_name"].map(vlib_is_hangul)].head(200).assign(call_sign="CS_UNSEEN")
+    eng["vessel_name"] = eng["vessel_name"].map(vlib.ime_keys)
+    run_box(zip_path, eng, "eng")
+    # Latin names with a Hangul marker (GLOVIS SUN호, 엠브이 GLOVIS SUN, (GLOVIS SUN) 글로비스 선): they count as Hangul
+    # rows; with MIXED_LATIN the Latin rankers read the Latin name and the score stays high
+    mix = sample[~sample["vessel_name"].map(vlib_is_hangul)].head(300).assign(call_sign="CS_UNSEEN")
+    mix["vessel_name"] = [(f"{v}호", f"엠브이 {v}", f"({v}) 선박")[i % 3] for i, v in enumerate(mix["vessel_name"])]
+    run_box(zip_path, mix, "mixed")
+
+
+def jamo_typos(name: str, rng: random.Random, k: int) -> str:
+    s = unicodedata.normalize("NFD", name)
+    for _ in range(k):
+        i, op = rng.randrange(max(len(s) - 1, 1)), rng.randrange(3)
+        if op == 0:
+            s = s[:i] + s[i] + s[i:]
+        elif op == 1 and i + 1 < len(s):
+            s = s[:i] + s[i + 1] + s[i] + s[i + 2:]
+        elif len(s) > 3:
+            s = s[:i] + s[i + 1:]
+    return unicodedata.normalize("NFC", s)
 
 
 def vlib_is_hangul(value) -> bool:

@@ -1,0 +1,13 @@
+# tools/fingerprint.py · submit_v15m.zip on damaged train rows · rerun 2026-12-09
+$ python tools/fingerprint.py ../zips/submit_v15m.zip --modes clean hspell2 jgen3 dropfirst hspell2+u15 --n 300 --script hangul
+submit_v15m hangul clean              acc 1.000  rank2/miss 0.00  recall 1.000  exact&ok/ok 0.71  (n=300)
+submit_v15m hangul hspell2            acc 0.923  rank2/miss 0.30  recall 0.980  exact&ok/ok 0.74  (n=300)
+submit_v15m hangul jgen3              acc 0.867  rank2/miss 0.42  recall 0.957  exact&ok/ok 0.75  (n=300)
+submit_v15m hangul dropfirst          acc 0.970  rank2/miss 0.22  recall 0.977  exact&ok/ok 0.73  (n=300)
+submit_v15m hangul hspell2+u15        acc 0.797  rank2/miss 0.25  recall 0.907  exact&ok/ok 0.00  (n=300)
+$ python tools/fingerprint.py ../zips/submit_v15m.zip --modes clean lgen4 lgen4+u15 trunc ime --n 300 --script latin
+submit_v15m latin clean              acc 1.000  rank2/miss 0.00  recall 1.000  exact&ok/ok 0.51  (n=300)
+submit_v15m latin lgen4              acc 0.980  rank2/miss 0.83  recall 0.997  exact&ok/ok 0.52  (n=300)
+submit_v15m latin lgen4+u15          acc 0.970  rank2/miss 0.67  recall 0.997  exact&ok/ok 0.00  (n=300)
+submit_v15m latin trunc              acc 0.877  rank2/miss 0.43  recall 0.970  exact&ok/ok 0.54  (n=300)
+submit_v15m latin ime                acc 0.137  rank2/miss 0.07  recall 0.510  exact&ok/ok 0.98  (n=300)
