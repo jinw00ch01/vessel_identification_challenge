@@ -36,16 +36,21 @@ D = {}
 D["public_scores"] = [{"version": v, "score": s} for v, s in [
     ("v1", 0.7947), ("v2", 0.8017), ("v3", 0.8080), ("v4", 0.7695), ("v6", 0.8204), ("v8", 0.8275076705),
     ("v10n", 0.8931304579), ("v10t", 0.891676009), ("v11t", 0.8871400755), ("v10q", 0.8931304579),
-    ("v10ht", 0.8903602195), ("v14h", 0.8943075879), ("v15g", 0.891676009), ("v15m", 0.8943075879)]]
+    ("v10ht", 0.8903602195), ("v14h", 0.8943075879), ("v15g", 0.891676009), ("v15m", 0.8943075879),
+    ("v16k", 0.91404)]]  # v16k: the five decimals the user read off the leaderboard
 D["public_rows"] = {"hangul": 532, "latin": 3568}
 D["public_breakdown"] = [{"version": v, "hangul": h, "latin": l} for v, h, l in [
     ("v8", 428, 3144), ("v10n", 458, 3455), ("v10t", 456, 3469), ("v11t", 453, 3462),
-    ("v10ht", 455, 3469), ("v14h", 458, 3469)]]
+    ("v10ht", 455, 3469), ("v14h", 458, 3469),
+    # v16k only changes rows whose name has Hangul (LM_READ), so its Latin count is v15m's (= v14h's)
+    # and the score leaves one Hangul count
+    ("v16k", 473, 3469)]]
 D["grouped_cv"] = {"hangul": 0.995, "latin": 0.999}
 for r in D["public_breakdown"]:  # the decoded counts must reproduce the leaderboard score
     score = 0.7 * r["hangul"] / 532 + 0.3 * r["latin"] / 3568
     listed = next(p["score"] for p in D["public_scores"] if p["version"] == r["version"])
-    assert abs(score - listed) < 5e-10, (r, score, listed)
+    tol = 5e-6 if r["version"] == "v16k" else 5e-10  # v16k is known to five decimals only
+    assert abs(score - listed) < tol, (r, score, listed)
 
 # --- train and catalog aggregates --------------------------------------------------------------
 repo = Path(a.repo)

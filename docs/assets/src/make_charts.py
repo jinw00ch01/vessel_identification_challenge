@@ -70,15 +70,16 @@ def public_score_timeline():
     ax.scatter(xs, ys, s=46, color=BLUE, edgecolor=SURFACE, linewidth=2, zorder=4)
     ax.set_xticks(xs)
     ax.set_xticklabels([r["version"] for r in rows], fontsize=9.5, color=INK)
-    ax.set_ylim(0.755, 0.915)
-    ax.set_yticks([0.76, 0.80, 0.84, 0.88])
+    ax.set_ylim(0.755, 0.94)
+    ax.set_yticks([0.76, 0.80, 0.84, 0.88, 0.92])
     ax.set_xlim(-0.5, len(rows) - 0.4)
     notes = {
         "v1": ("0.7947\nfirst ranker", 0, 12, "center"),
         "v4": ("0.7695\ntrained to distrust tonnage", 12, -6, "left"),
         "v6": ("0.8204\npartial names handled", -4, 16, "center"),
         "v10n": ("0.8931\ntrained on damaged copies,\nwider candidate search", -10, 2, "right"),
-        "v14h": ("0.8943  best", 4, 14, "center"),
+        "v15m": ("0.8943", 0, -16, "center"),
+        "v16k": ("0.9140  best\nlanguage-model reader", 6, 10, "right"),
     }
     for x, r in zip(xs, rows):
         if r["version"] in notes:
@@ -94,7 +95,9 @@ def public_breakdown():
     n_h, n_l = D["public_rows"]["hangul"], D["public_rows"]["latin"]
     xs = list(range(len(rows)))
     fig, ax = plt.subplots(figsize=(10.4, 4.7))
-    fig.subplots_adjust(left=0.065, right=0.87, top=0.80, bottom=0.115)
+    fig.subplots_adjust(left=0.065, right=0.87, top=0.80, bottom=0.17)
+    fig.text(0.065, 0.035, "v16k: its reader only changes rows with a Hangul name, so the Latin count is that of v15m and the score gives the Hangul count",
+             fontsize=8.8, color=MUTED)
     head(fig, "Public accuracy split by script, decoded from probe submissions",
          f"share of the {n_h} Hangul and {n_l:,} Latin Public rows matched to the right vessel")
     bare(ax, "y")

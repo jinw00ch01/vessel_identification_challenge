@@ -34,7 +34,7 @@ node render.js ../
 
 ## 알아 둘 것
 
-- `figure_data.json`의 Public 점수와 probe 정답 수는 [실험 기록](../../experiment-log.md)에서 옮긴 값이다. `build_figure_data.py`는 정답 수로 점수를 다시 계산해 리더보드 점수와 같은지 확인한다.
+- `figure_data.json`의 Public 점수와 probe 정답 수는 [실험 기록](../../experiment-log.md)에서 옮긴 값이다. `build_figure_data.py`는 정답 수로 점수를 다시 계산해 리더보드 점수와 같은지 확인한다. v16k는 점수가 소수 다섯 자리까지만 남아 있어 그 자리까지만 맞춰 보고, 정답 수는 라틴 예측이 v15m과 같다고 놓고 푼 값이다.
 - `stress_matrix.py`는 손상시킨 행을 `stress_rows.csv`로 쓴다. train 기록이 들어 있으므로 커밋하지 않는다(`*.csv`는 `.gitignore`에 있다).
 - 스트레스 값은 랭커가 학습한 선박으로 잰 것이라 실제보다 높다. 버전끼리 비교하는 데만 쓴다.
 - `logs/`의 `cv-onefold`, `smoke`, `fingerprint`는 2026-12-09에 평가 서버와 같은 패키지 버전으로 다시 돌린 출력이고, `lm-eval`과 `package-lm`은 2026-10-27 노트북에서 남긴 출력이다. 각 파일의 첫 줄(`# ...`)은 그림 제목이다.
