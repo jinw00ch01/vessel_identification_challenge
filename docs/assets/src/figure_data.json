@@ -55,6 +55,10 @@
   {
    "version": "v15m",
    "score": 0.8943075879
+  },
+  {
+   "version": "v16k",
+   "score": 0.91404
   }
  ],
  "public_rows": {
@@ -90,6 +94,11 @@
   {
    "version": "v14h",
    "hangul": 458,
+   "latin": 3469
+  },
+  {
+   "version": "v16k",
+   "hangul": 473,
    "latin": 3469
   }
  ],

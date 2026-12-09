@@ -147,7 +147,7 @@ READERS = [
      "v14h scored exactly like its baseline: no rows fixed"),
     ("LM_READ", "A name whose meaning was translated, read back by a small language model",
      f"<span class='mono'>바다 공주</span>{arrow}<span class='mono'>SEA PRINCESS</span>",
-     "v16k was packaged; its score is not recorded"),
+     "v16k scored 0.9140 against 0.8943: 15 more Hangul rows right"),
 ]
 body = "".join(f"<tr><td class='sw'>{sw}</td><td>{why}</td><td>{demo}</td><td class='note' style='font-size:13px;color:#333'>{res}</td></tr>"
                for sw, why, demo, res in READERS)
