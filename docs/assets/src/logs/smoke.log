@@ -1,0 +1,27 @@
+# tools/package.py --smoke · the v15m models packed again and run eight ways · rerun 2026-12-09
+$ python tools/package.py --name v15m_check --smoke --model-dir ../ext/v15m/model
+wrote /home/user/work/vessel/cvrun/dist/submit_v15m_check.zip (2.66 MB)
+  ['model/hanja.json', 'model/ranker_h0.txt', 'model/ranker_h1.txt', 'model/ranker_l0.txt', 'model/ranker_l1.txt', 'model/settings.json', 'model/tables.json', 'model/views.json', 'model/vlib.py', 'requirements.txt', 'script.py']
+Saved 3000 predictions in 0.2s
+[lookup] runtime 1.2s for 3000 rows
+[lookup] in-sample score: {'korean': 1.0, 'non_korean': 1.0, 'score': 1.0}
+Saved 3000 predictions in 55.0s
+[ranker] runtime 56.0s for 3000 rows
+[ranker] in-sample score: {'korean': 1.0, 'non_korean': 1.0, 'score': 1.0}
+Saved 12 predictions in 10.0s
+[odd] runtime 11.2s for 12 rows
+Saved 200 predictions in 18.6s
+[nfd] runtime 19.7s for 200 rows
+[nfd] in-sample score: {'korean': nan, 'non_korean': 1.0, 'score': nan}
+Saved 200 predictions in 19.0s
+[jamo] runtime 20.1s for 200 rows
+[jamo] in-sample score: {'korean': 0.935, 'non_korean': nan, 'score': nan}
+Saved 200 predictions in 17.9s
+[ime] runtime 18.9s for 200 rows
+[ime] in-sample score: {'korean': 0.0967741935483871, 'non_korean': 0.2857142857142857, 'score': 0.15345622119815666}
+Saved 200 predictions in 12.0s
+[eng] runtime 13.0s for 200 rows
+[eng] in-sample score: {'korean': nan, 'non_korean': 0.4, 'score': nan}
+Saved 300 predictions in 26.4s
+[mixed] runtime 27.6s for 300 rows
+[mixed] in-sample score: {'korean': 0.97, 'non_korean': nan, 'score': nan}

@@ -1,0 +1,18 @@
+flowchart TB
+  subgraph R1["1. Read the record and collect candidates"]
+    direction LR
+    A["Port-call record<br/>name, call sign,<br/>two tonnages, flag, type"] --> N["Recompose Unicode,<br/>read tonnage text"]
+    N --> L{"Call sign<br/>seen in train?"}
+    L -- yes --> LO(["vessel_id<br/>by direct lookup"])
+    L -- no --> K{"Hangul syllable<br/>in the name?"}
+    K -- no --> LC["Latin candidates<br/>edit distance, rare words,<br/>word prefixes, tonnage"]
+    K -- yes --> HC["Hangul candidates<br/>phonetic keys, tonnage,<br/>similar-sounding words"]
+  end
+  subgraph R2["2. Score every candidate and choose"]
+    direction LR
+    F["Pair features<br/>name, tonnage,<br/>type, flag"] --> RK["LambdaRank pair<br/>for that script,<br/>mean of two models"]
+    RK --> FB["Fallback readers<br/>IME_DECODE, IME_ENCODE,<br/>MIXED_LATIN, HANJA_READ,<br/>LM_READ"]
+    FB -- "a reader's rule holds:<br/>its vessel" --> OUT(["vessel_id"])
+    FB -- "otherwise:<br/>top candidate" --> OUT
+  end
+  R1 -- "candidates" --> R2

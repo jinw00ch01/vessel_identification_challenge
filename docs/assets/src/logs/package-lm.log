@@ -1,0 +1,9 @@
+# tools/package_lm.py · packaging v16k with the language-model reader · log of 2026-10-27
+Saved 300 predictions in 90.4s
+Saved 150 predictions in 52.3s
+wrote 10 shots to C:\Dacon\vessel_identification_challenge\lm\build\v16k\model\lm_shots.json
+package: C:\Dacon\vessel_identification_challenge\lm\build\v16k model files: ['config.json', 'generation_config.json', 'model.safetensors', 'special_tokens_map.json', 'tokenizer.json', 'tokenizer_config.json']
+smoke full: 300 rows in 93s, right: Hangul 1.000, Latin 1.000
+smoke half reversed: 150 rows in 54s, right: Hangul 1.000, Latin 1.000
+same prediction for a row alone in a smaller, reordered file: 1.0000
+wrote C:\Dacon\vessel_identification_challenge\submit_v16k.zip: 4,638,957,625 bytes, md5 f9ccab01b5dfd1cc65816ec52c0e1be1

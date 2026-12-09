@@ -1,0 +1,21 @@
+flowchart TB
+  subgraph B["Build: one code path for training and inference"]
+    direction LR
+    DATA[("train.csv<br/>12,222 records<br/>vessel_catalog.csv<br/>78,595 vessels")]
+    TR["tools/train.py<br/>grouped CV, stress modes,<br/>damaged copies, final fit"]
+    SUB["submit/<br/>script.py, model/vlib.py,<br/>four LambdaRank models,<br/>lookup tables, settings"]
+    PK["tools/package.py<br/>zip, then eight smoke runs<br/>in a fake server folder"]
+    Z(["submit_vN.zip<br/>runs offline on the server"])
+    DATA --> TR --> SUB --> PK --> Z
+  end
+  subgraph M["Measure: what the Public rows look like"]
+    direction LR
+    PR["tools/probe.py<br/>turns a zip into<br/>a diagnostic submission"]
+    LB["DACON server<br/>Public score,<br/>ten decimals"]
+    DEC["Hangul and Latin<br/>correct counts<br/>solved from the score"]
+    FP["tools/fingerprint.py<br/>the same zip on<br/>damaged train rows"]
+    CMP{{"Which damage reproduces<br/>the Public counts?<br/>That is the next thing to build"}}
+    PR --> LB --> DEC --> CMP
+    FP --> CMP
+  end
+  B -- "zip" --> M
